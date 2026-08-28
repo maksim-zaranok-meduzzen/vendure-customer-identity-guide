@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Customer identity mapping in Vendure</title>
+  <style>
+    body { max-width: 780px; margin: 48px auto; padding: 0 20px; font: 18px/1.65 system-ui, sans-serif; color: #17202a; }
+    h1, h2 { line-height: 1.2; color: #0a3d62; }
+    h1 { font-size: 2.25rem; margin-bottom: 0.3rem; }
+    code, pre { background: #f4f6f7; border-radius: 6px; }
+    code { padding: 0.15rem 0.3rem; }
+    pre { padding: 16px; overflow: auto; }
+    .meta { color: #5d6d7e; }
+    .callout { border-left: 4px solid #00a9a5; padding: 12px 16px; background: #f0fbfa; }
+  </style>
+</head>
+<body>
+  <article>
+    <p class="meta">Vendure integration guide · 28 August 2026</p>
+    <h1>Customer identity mapping in Vendure: custom fields, imports, and privacy boundaries</h1>
+    <p>Vendure deliberately owns commerce data: customers, addresses, orders, payments, and fulfillment. In a real organisation, it rarely owns every customer identifier. A CRM may hold a contact ID, an ERP may hold an account number, and a support tool may have a separate requester ID. The difficult part is not sending a field once. It is keeping a stable relationship between systems without making customer records unsafe or impossible to reconcile.</p>
+
+    <h2>Start with one stable external reference</h2>
+    <p>A customer email is useful for sign-in and communication, but it is a poor primary integration key. People change an address, share inboxes, or create more than one account. Matching on name is even less reliable. Instead, pick a non-secret identifier from the system that is authoritative for the relationship and store it as an optional Vendure customer custom field, for example <code>externalReference</code>.</p>
+    <div class="callout"><strong>Rule of thumb:</strong> use an opaque, stable ID such as a CRM contact UUID. Do not put an API token, an access key, or a full profile payload into a custom field.</div>
+
+    <h2>Model the field as optional and typed</h2>
+    <p>Existing customers must remain valid when an integration is introduced. An optional string field avoids a migration that blocks checkout or administration. The following small plugin keeps the identifier inside Vendure's normal custom-field mechanism, so it can be exposed through the APIs with the same permission model used elsewhere.</p>
+    <pre><code>import { LanguageCode, PluginCommonModule, VendurePlugin } from '@vendure/core';
+
+@VendurePlugin({
+  imports: [PluginCommonModule],
+  configuration: config =&gt; {
+    config.customFields.Customer.push({
+      name: 'externalReference',
+      type: 'string',
+      nullable: true,
+      label: [{ languageCode: LanguageCode.en, value: 'External reference' }],
+    });
+    return config;
+  },
+  compatibility: '&gt;=3.0.0',
+})
+export class CustomerReferencePlugin {}</code></pre>
+    <p>The important design choice is not the code length. It is the boundary: the plugin stores a reference, while an integration service owns the request, retry, mapping, and audit logic.</p>
+
+    <h2>Use a deterministic import path</h2>
+    <p>For an initial migration, read records from the source system in pages, validate the external identifier, and process each item idempotently. The safe sequence is: find the Vendure customer by the external reference; if none exists, use a clearly defined secondary match; then create or update only the fields the integration owns. Record a source timestamp or cursor outside the customer record so reruns do not blindly overwrite newer information.</p>
+    <p>If two customers match the same external ID, stop and surface the conflict. Silent merges are much more expensive than a small reconciliation queue. The same is true when a source contact is missing an email required by the chosen customer-creation flow.</p>
+
+    <h2>Keep ownership explicit</h2>
+    <p>Before syncing, make a short ownership table. For example, the CRM can own a contact reference and marketing consent, Vendure can own account credentials and order history, and an ERP can own payment terms for approved B2B accounts. A sync must not overwrite a field merely because it can.</p>
+    <ul>
+      <li>Write only fields for which the source is authoritative.</li>
+      <li>Use an outbox or job queue for downstream notifications after a successful Vendure transaction.</li>
+      <li>Store enough operational context to investigate failures, but avoid copying customer data into logs.</li>
+      <li>Make retry behaviour idempotent: the same event twice must produce the same result.</li>
+    </ul>
+
+    <h2>Design for privacy from the beginning</h2>
+    <p>An external customer ID can still be personal data when it can be linked back to a person. Limit it to staff roles that need it, describe why it exists in the data inventory, and agree a deletion or anonymisation rule with the source-system owners. When a customer asks to be deleted, reconcile the request across the systems rather than leaving a dangling identifier that looks harmless but continues to identify someone.</p>
+
+    <h2>Test the failure cases</h2>
+    <p>Happy-path tests are not enough. Test a duplicate external reference, a retried import batch, a source timeout, a customer deleted in one system, and an operator editing the reference manually. Add a small report for records that could not be matched so the team can correct data instead of repeatedly retrying a bad input.</p>
+
+    <h2>A practical rollout checklist</h2>
+    <ol>
+      <li>Choose one stable, non-secret source identifier.</li>
+      <li>Add it as an optional customer custom field.</li>
+      <li>Document which system owns each synchronized field.</li>
+      <li>Run an idempotent dry run and review mismatches.</li>
+      <li>Enable a bounded production batch with monitoring.</li>
+      <li>Review permissions, retention, and deletion handling before broad rollout.</li>
+    </ol>
+
+    <h2>Conclusion</h2>
+    <p>A customer integration becomes manageable when Vendure stores a stable reference rather than trying to become every system of record. Custom fields provide the data-model hook; clear ownership, deterministic imports, and privacy-aware operations make the connection durable.</p>
+    <p class="meta">Related code: <a href="https://github.com/maksim-zaranok-meduzzen/vendure-customer-reference-plugin">Vendure Customer Reference Plugin</a>.</p>
+  </article>
+</body>
+</html>
